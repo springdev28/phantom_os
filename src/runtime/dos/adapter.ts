@@ -13,6 +13,8 @@ import { guestFileList, parseHostMessage } from './protocol';
 
 const staged = new WeakMap<PreparedSession, HostStart>();
 const assetCache = new Map<string, ArrayBuffer>(); // Audited engine bytes only; never user files.
+/** Drops cached engine bytes so unit tests cannot skip later asset fetches. */
+export function resetDosAssetCache(): void { assetCache.clear(); }
 const hex = (bytes: ArrayBuffer) => Array.from(new Uint8Array(bytes), byte => byte.toString(16).padStart(2, '0')).join('');
 async function assets(signal: AbortSignal, progress?: (value: RuntimeProgress) => void): Promise<Record<string, ArrayBuffer>> {
   let completed = 0;

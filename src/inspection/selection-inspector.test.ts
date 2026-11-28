@@ -5,7 +5,7 @@ import { runtimeRegistry } from '../runtime/registry';
 import { compatibilityPlanner } from '../planner/compatibility-planner';
 import { probeFile, selectionInspector } from './selection-inspector';
 import { BoundedReader, PROBE_LIMITS } from './probe-core';
-import { elfFixture, gptFixture, isoFixture, mzFixture, neFixture, parserFixtures, peFixture, zipFixture } from '../../tests/fixtures/probe-fixtures';
+import { elfFixture, gptFixture, isoFixture, mbrFixture, mzFixture, neFixture, parserFixtures, peFixture, zipFixture } from '../../tests/fixtures/probe-fixtures';
 
 function selected(bytes: Uint8Array<ArrayBuffer>, name = 'fixture.bin') {
   return selectLocalFile([new File([bytes], name, { lastModified: 0 })]);
@@ -193,5 +193,60 @@ describe('bounded static format analysis', () => {
       expect(result.evidence.length).toBeLessThanOrEqual(64);
       expect(result.readStats.bytesRead).toBeLessThanOrEqual(PROBE_LIMITS.bytes);
     }
+  });
+  it('keeps a terminator-first ISO as a partial image, not a mounted volume', async () => {
+    const bytes = isoFixture();
+    bytes[32768] = 255;
+    expect(await inspect(bytes)).toMatchObject({ format: 'iso9660', validity: 'partial' });
+    expect((await inspect(bytes)).warnings.some(warning => warning.code === 'ISO_NO_PRIMARY')).toBe(true);
+  });
+  it('rejects an ISO descriptor version this probe does not handle', async () => {
+    const bytes = isoFixture();
+    bytes[32768 + 6] = 2;
+    expect(await inspect(bytes)).toMatchObject({ format: 'iso9660', validity: 'invalid' });
+    expect((await inspect(bytes)).warnings.some(warning => warning.code === 'ISO_VERSION')).toBe(true);
+  });
+  it('does not invent a primary volume when a boot descriptor is truncated mid-sequence', async () => {
+    const bytes = isoFixture().slice(0, 17 * 2048);
+    bytes[32768] = 0;
+    expect(await inspect(bytes)).toMatchObject({ format: 'iso9660', validity: 'invalid' });
+    expect((await inspect(bytes)).warnings.some(warning => warning.code === 'ISO_TRUNCATED')).toBe(true);
+  });
+  it('rejects a later ISO descriptor that drops the CD001 identifier', async () => {
+    const bytes = isoFixture();
+    bytes[32768] = 0;
+    bytes[34817] = 0;
+    expect(await inspect(bytes)).toMatchObject({ format: 'iso9660', validity: 'invalid' });
+    expect((await inspect(bytes)).warnings.some(warning => warning.code === 'ISO_DESCRIPTOR')).toBe(true);
+  });
+  it('stops after 16 ISO descriptors without a primary volume', async () => {
+    const bytes = new Uint8Array(32 * 2048);
+    for (let index = 0; index < 16; index++) {
+      const at = (16 + index) * 2048;
+      bytes[at] = 2;
+      bytes.set([0x43, 0x44, 0x30, 0x30, 0x31], at + 1);
+      bytes[at + 6] = 1;
+    }
+    expect(await inspect(bytes)).toMatchObject({ format: 'iso9660', validity: 'partial' });
+    expect((await inspect(bytes)).warnings.some(warning => warning.code === 'ISO_DESCRIPTOR_LIMIT')).toBe(true);
+  });
+  it('rejects an ISO root record that lies outside the declared volume', async () => {
+    const bytes = isoFixture();
+    change(bytes, 32768 + 166, 0);
+    new DataView(bytes.buffer).setUint32(32768 + 170, 0, false);
+    expect((await inspect(bytes)).warnings.some(warning => warning.code === 'ISO_ROOT_RANGE')).toBe(true);
+  });
+  it('rejects GPT header LBA fields that cannot describe this image', async () => {
+    const current = gptFixture();
+    new DataView(current.buffer).setBigUint64(512 + 24, 0n, true);
+    expect((await inspect(current)).warnings.some(warning => warning.code === 'GPT_HEADER')).toBe(true);
+    const table = gptFixture();
+    change(table, 512 + 84, 100);
+    expect((await inspect(table)).warnings.some(warning => warning.code === 'GPT_TABLE_RANGE')).toBe(true);
+  });
+  it('does not promote an implausible MBR partition table into a disk image', async () => {
+    const bytes = mbrFixture();
+    change(bytes, 458, 0xffffffff);
+    expect(await inspect(bytes)).toMatchObject({ format: 'disk-image-ambiguous', validity: 'unknown' });
   });
 });
